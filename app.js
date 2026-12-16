@@ -149,9 +149,9 @@
   }
 
   /** Aborts any currently in-flight network request or demo hold. */
-  function abortActiveRequest(reason = 'superseded') {
+  function abortActiveRequest() {
     if (activeController) {
-      activeController.abort(reason);
+      activeController.abort();
       activeController = null;
     }
   }
@@ -171,6 +171,11 @@
     // 3. Enforce mutual exclusivity: show ONLY the view for state.status
     for (const [statusKey, viewEl] of Object.entries(dom.views)) {
       viewEl.hidden = statusKey !== state.status;
+    }
+
+    // Clear stale list nodes whenever leaving the success state
+    if (state.status !== UI_STATE.SUCCESS && dom.resultsList.childElementCount > 0) {
+      dom.resultsList.replaceChildren();
     }
 
     // 4. Populate active state view content
@@ -673,14 +678,16 @@
     }
 
     // Cancel any previous in-flight request before starting the new one
-    abortActiveRequest('superseded');
+    abortActiveRequest();
 
     const controller = new AbortController();
     activeController = controller;
     const requestId = ++activeRequestId;
+    let timedOut = false;
 
     const timeoutId = window.setTimeout(() => {
-      controller.abort('timeout');
+      timedOut = true;
+      controller.abort();
     }, REQUEST_TIMEOUT_MS + minHoldMs);
 
     transition({
@@ -702,7 +709,7 @@
         await holdPromise;
       } catch (err) {
         // Bail immediately on user cancel or superseded search
-        if (isAbortError(err, controller.signal) && controller.signal.reason !== 'timeout') {
+        if (isAbortError(err, controller.signal) && !timedOut) {
           throw err;
         }
         // Keep demo loading state visible for the hold window even if fetch errors quickly
@@ -733,17 +740,11 @@
       if (requestId !== activeRequestId) return;
 
       // Ignore aborts triggered by user cancellation or a newer search
-      if (
-        isAbortError(error, controller.signal) &&
-        controller.signal.reason !== 'timeout'
-      ) {
+      if (isAbortError(error, controller.signal) && !timedOut) {
         return;
       }
 
-      const normalizedError =
-        controller.signal.aborted && controller.signal.reason === 'timeout'
-          ? createAbortError('timeout')
-          : error;
+      const normalizedError = timedOut ? createAbortError('timeout') : error;
 
       transition({
         status: UI_STATE.ERROR,
@@ -760,7 +761,7 @@
   }
 
   function resetToIdle({ clearInput = true, announcement = 'Search cleared.' } = {}) {
-    abortActiveRequest('cancelled');
+    abortActiveRequest();
     activeRequestId += 1;
     clearValidationError();
 
@@ -876,7 +877,7 @@
   });
 
   dom.retryButton.addEventListener('click', () => {
-    const queryToRetry = appState.query || dom.searchInput.value.trim() || DEMO_DEFAULT_QUERY;
+    const queryToRetry = dom.searchInput.value.trim() || appState.query || DEMO_DEFAULT_QUERY;
     dom.searchInput.value = queryToRetry;
     // Always retry against the live valid GitHub Search Repositories endpoint
     executeSearch(queryToRetry, {
